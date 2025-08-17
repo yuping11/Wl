@@ -1,0 +1,1605 @@
+## 4.1 exercise: RNA secondary structure prediction based on deep learning methods
+
+
+
+========================================================================================================  
+
+**【Purpose】**
+* Master the basic data formats and processing methods in Python and PyTorch.
+* Understand deep learning frameworks and models.
+* Conducted preliminary development of a deep learning model for RNA secondary structure prediction.
+
+========================================================================================================  
+
+
+
+========================================================================================================  
+
+**【Principle】** 
+* The modern information technology revolution is advancing rapidly, with artificial intelligence (AI) methodologies undergoing continuous innovation and progressively intersecting with diverse disciplines. Notable examples include widely recognized AI systems such as AlphaFold and GPT. 
+
+  
+
+* In brief, AI methodologies can be categorized into two primary classifications: 
+  
+  ​		machine learning: It is a computational technique that employs data-driven model training to facilitate prediction and decision-making, encompassing supervised learning, unsupervised learning, and reinforcement learning paradigms.
+  
+  ​		deep learning: deep learning constitutes a specialized subset of machine learning characterized by substantially larger learnable datasets and parameters compared to conventional machine learning approaches. Predominant architectures in deep learning primarily include convolutional neural networks (CNNs), graph neural networks (GNNs), and Transformer models, among others.
+  
+  A interesting distinction lies in their learning paradigms: traditional machine learning excels at 'learning as engineered', whereas deep learning specializes in 'learning to learn'. In practice, most contemporary AI algorithms represent hybrid architectures combining both approaches. The optimal integration of these complementary paradigms constitutes a critical research focus in AI engineering.
+  
+  
+  
+* Although numerous AI-based algorithms for RNA secondary structure prediction currently exist, most demonstrate comparable rather than superior performance relative to classical thermodynamics-based methods. Representative approaches include UFold and E2Efold (see below reference links for details). This observation motivates continued research efforts to harness AI's potential for advancing the RNA folding field.
+
+  
+
+* Fundamental Modules and Implementation Pipeline of AI Algorithms:
+  
+  ​		Step.I Data Preprocessing & Feature Engineering: transform human-readable but computer-unrecognizable data into machine-processable vectors/matrices. Specialized processing (e.g., handling degenerate bases, triplet codons) may be required for specific scenarios.
+  ​		Step.II Model Architecture Construction: build complex models by composing fundamental operators like the building block game, where sophisticated functionalities are achieved through modular stacking. 
+  ​		Step.III Model Training: Requires three key components, loss functions, optimizers, and iterable training datasets. We would iteratively feed training data to the model; then the loss functions evaluate the predictions and propagate gradients to optimizers; finally, it would Update model parameters through optimization.
+  ​		Step.IV Performance Evaluation & Visualization: The trained model must be rigorously assessed on unseen test data with intuitive metrics to objectively quantify model performance.
+  
+   
+  
+* This study employs a simplified CNN architecture with UFold-inspired design for implementing RNA secondary structure prediction and then try to employ a LLMs. 
+
+========================================================================================================  
+
+
+
+========================================================================================================  
+
+**【Environment】**
+* Windows, Mac OS, or Linux terminal
+* install anaconda(or miniconda), any Python compiler (such as Jupyter Notebook, VS Code, etc.)
+* Configure the environment according to the following commands
+
+========================================================================================================  
+
+
+
+
+```python
+conda create --name MyDL python=3.9
+conda activate MyDL
+conda install numpy pandas jupyter matplotlib scipy scikit-learn
+pip install transformers
+pip install torch torchvision torchaudio
+pip install jupyter
+pip install viennarna
+```
+
+
+
+========================================================================================================  
+
+**【data source】**
+* The data is derived from the bpRNA-1m database: https://bprna.cgrb.oregonstate.edu/index.html
+* the article of bpRNA-1m https://doi.org/10.1093/nar/gky285
+* deep learning framework is derived from source code: https://github.com/uci-cbcl/UFold/tree/main and https://doi.org/10.1093/nar/gkab1074
+
+========================================================================================================  
+
+
+
+### 4.2.1 Preprocessing of RNA sequence and structure
+
+
+```python
+%matplotlib inline
+import warnings
+warnings.filterwarnings("ignore")
+```
+
+
+```python
+## import packages
+import numpy as np      ## A fundamental package for scientific computing in Python
+import pandas as pd     ## A data analysis and manipulation library offering data structures like DataFrames for working with structured data
+import matplotlib.pyplot as plt     ## A comprehensive 2D plotting library for creating static, animated, and interactive visualizations in Python
+from sklearn.model_selection import train_test_split    ## A machine learning library featuring simple and efficient tools for data mining and data analysis
+
+import torch            ## An open-source deep neural networks framework that provides tensor computation with GPU acceleration
+import torch.nn as nn
+import torch.nn.functional as F
+```
+
+
+```python
+# encoded sequences：one-hot encoding
+## In one-hot encoding, each element in a sequence of length L is represented as a vector, 
+## resulting in an L×K array where K is the total number of distinct categories.
+def seq_to_onehot(seq,max_length=200):
+    
+    ## including canonical bases and degenerate bases
+    mapping = {'A':0, 'C':1, 'G':2, 'U':3, 'N':[0,1,2,3], 'X':[], 
+                'M':[0,1], 'Y':[1,3], 'W':[0,3], 'K':[2,3], 'R':[0,2], 'S':[1,2],
+                'V':[0,1,2], 'D':[0,2,3], 'B':[1,2,3], 'H':[0,1,3],}
+    
+    ## Given an RNA sequence of 200nt length (A/U/C/G), we transform it into a 200×4 binary matrix,  
+    ## where each base is represented by a '1' in its respective position (A=[1,0,0,0], U=[0,0,0,1], etc.).
+    onehot = np.zeros((max_length, 4))
+    for i, nt in enumerate(seq[:max_length]):
+        onehot[i, mapping[nt]] = 1
+    return onehot
+
+char_dict = {
+    0: 'A',
+    1: 'C',
+    2: 'G',
+    3: 'U'
+}
+```
+
+
+```python
+## Sequences exceeding the max_length threshold are truncated to retain only the initial 200 nucleotides (nt), 
+## while sequences shorter than 200 nt are padded to this length with zero-valued vectors in the matrix representation.
+seq_to_onehot('CAUUAUUCGAU')
+```
+
+
+    array([[0., 1., 0., 0.],
+           [1., 0., 0., 0.],
+           [0., 0., 0., 1.],
+           [0., 0., 0., 1.],
+           [1., 0., 0., 0.],
+           ......
+           [0., 0., 0., 0.],
+           [0., 0., 0., 0.],
+           [0., 0., 0., 0.],
+           [0., 0., 0., 0.],
+           [0., 0., 0., 0.],
+           [0., 0., 0., 0.]])
+
+
+
+
+```python
+# encode structures: base pairing probability matrix
+def structure_to_matrix(seq, struct, max_length=200):
+    n = len(seq)
+    
+    ## to representate structures, we encode the RNA into a pairwise interaction matrix. Given an RNA sequence of length L, 
+    ## the final output is presented as an L×L symmetric matrix where each element indicates base-pairing probability.
+    mat = np.zeros((max_length, max_length))
+    
+    ## We maintain a stack (Python list) following Last-In-First-Out(LIFO) principle - 
+    ## just like stacking plates in a cafeteria. 
+    ## The last plate you stack becomes the first one you must remove to reach earlier plates underneath.
+    stack = []
+    
+    ## If nucleotides at positions i and j form a complementary base pair, 
+    ## the matrix elements at both (i,j) and (j,i) coordinates are assigned a value of 1, indicating their paired state. 
+    ## All non-pairing positions remain 0, denoting the absence of base-pairing interactions.
+    for i, (nt, s) in enumerate(zip(seq, struct)):
+        if i >= max_length:
+            break
+        if s == '(':
+            stack.append(i) ## The append() method adds element i to the end of the list.
+        elif s == ')':
+            if stack:
+                j = stack.pop() ## The pop() function removes and returns the last element from the list.
+                mat[i,j] = mat[j,i] = 1
+    return mat
+
+label_dict = {
+    '.': np.array([1,0,0]), 
+    '(': np.array([0,1,0]), 
+    ')': np.array([0,0,1])
+}
+```
+
+
+```python
+label_demo = structure_to_matrix('CAUUAUUCGAU','.((.(.)..))')
+print('matrix of paired nucleotide:\n', label_demo,'\n')
+
+print('if the 1st paired with the 10th nucleotide? ',label_demo[1,10],label_demo[10,1])
+```
+
+    matrix of paired nucleotide:
+     [[0. 0. 0. ... 0. 0. 0.]
+     [0. 0. 0. ... 0. 0. 0.]
+     [0. 0. 0. ... 0. 0. 0.]
+     ...
+     [0. 0. 0. ... 0. 0. 0.]
+     [0. 0. 0. ... 0. 0. 0.]
+     [0. 0. 0. ... 0. 0. 0.]] 
+    
+    if the 1st paired with the 10th nucleotide?  1.0 1.0
+
+
+========================================================================================================  
+
+**【Introduction of stack】**
+
+**Core Characteristics**
+
+- **LIFO Principle**: Last-In-First-Out (like a stack of plates)
+- **Key Operations**:
+  - `push(element)`: Adds element to top (O(1))
+  - `pop()`: Removes/returns top element (O(1))
+  - `peek()`: Returns top element without removal (O(1))
+- **applications**:
+  - Function call management (call stack)
+  - Undo operations (e.g., Ctrl+Z)
+  - Syntax parsing (e.g., bracket matching)
+    
+
+**Implementation**
+```python
+# Python list as stack
+stack = []
+stack.append(1)  # push
+stack.append(2)
+print(stack.pop())  # → 2 (LIFO)
+```
+
+========================================================================================================  
+
+
+
+
+```python
+# The 'class' statement in Python is used to define classes. 
+# The following example defines an RNA data class capable of converting string-form sequences into numerical matrices. 
+# A class is a structured module that contains specific attributes (like self.sequences and self.structures shown below)
+# and specific functionalities. 
+# For instance, '__len__' enables users to access its length, 
+# which is determined by the total number of RNA sequences in our dataset (i.e., how many data points we have). 
+# The '__getitem__' method creates an iterator - when users iteratively access this class, 
+# it sequentially indexes different data within the class attributes according to this function's logic.
+class RNADataset(torch.utils.data.Dataset):
+    def __init__(self, sequences, structures, max_length=200):
+        self.sequences = sequences
+        self.structures = structures
+        self.max_length = max_length
+        
+    def __len__(self):
+        return len(self.sequences)
+    
+    def __getitem__(self, idx):
+        seq = self.sequences[idx]
+        struct = self.structures[idx]
+        length = min(len(seq), self.max_length)
+        
+        # We implement the previously defined sequence one-hot encoding and structural pair encoding functions here. 
+        # For each RNA sequence and its corresponding structure passed to the system, 
+        # they are transformed into their respective matrix representations.
+        seq_onehot = seq_to_onehot(seq, self.max_length)
+        pair_mat = structure_to_matrix(seq, struct, self.max_length)
+        
+        return (
+            torch.FloatTensor(seq_onehot),  # (max_length, 4)
+            torch.FloatTensor(pair_mat),    # (max_length, max_length)
+            length                          # actual length
+        )
+
+def collate_fn(batch):
+    """
+    This batch processing function, mainly applied in PyTorch's data iteration preprocessing stage, 
+    converts input batches into specific formats.
+    Here, transforming NumPy arrays to PyTorch tensors.
+    """
+    seqs, pair_mats, lengths = zip(*batch)
+    
+    # Since the data is already in one-hot encoding and padded to max_length, it can be directly stacked.
+    seqs_tensor = torch.stack(seqs)  # (batch_size, max_length, 4)
+    pair_mats_tensor = torch.stack(pair_mats)  # (batch_size, max_length, max_length)
+    
+    # Create a length mask to indicate which portions of the data should be excluded from computation or learning.
+    # Since we previously performed padding on the RNA sequences with insufficient length, 
+    # the padded zeros are meaningless data. 
+    # Therefore, these padded regions need to be explicitly marked to exclude them from computation, 
+    # and this masking is recorded by the masks matrix below.
+    batch_size, max_len = pair_mats_tensor.shape[0], pair_mats_tensor.shape[1]
+    masks = torch.zeros((batch_size, max_len, max_len), dtype=torch.bool)
+    
+    # Positions with value 0 in the masks matrix indicate excluded computation regions. 
+    # Only data within the actual sequence lengths (specified by lengths) are included in computations, 
+    # hence these valid positions are labeled as 1.
+    for i, l in enumerate(lengths):
+        masks[i, :l, :l] = 1
+    
+    return seqs_tensor, pair_mats_tensor, torch.tensor(lengths), masks
+```
+
+
+
+======================================================================================================== 
+**【'class' & 'def'】**
+
+1. def - The reliable lab assistant
+```python
+def gc_content(seq):
+    """GC% calculator for RNA sequences"""
+
+    ## focus on one task, output what you want
+    return (seq.count('G') + seq.count('C')) / len(seq) * 100
+
+print(f"GC content: {gc_content('CGGACGA')}%")  # Instant reuse!
+
+```
+- "Single-experiment focus": Perfect for atomic tasks (e.g., GC content calculation)
+- "PCR-like reusability": Call predict_structure(seq) anywhere
+- "Modular troubleshooting": Debug like pipetting discrete steps
+  
+1. class - The self-driving lab robot
+```python
+class RNAFolder(nn.Module):          # Inherits PyTorch superpowers
+    def __init__(self, hidden_size=128):
+        super().__init__()
+        self.lstm = nn.LSTM(input_size=4, hidden_size=hidden_size)  # Persistent memory
+    
+    def forward(self, seq):
+        """Automates end-to-end folding like a smart protocol"""
+        features = self.lstm(one_hot_encode(seq))
+        return self._predict_secondary(features)  # Uses internal methods
+
+# Initialize like a lab instrument
+model = RNAFolder(hidden_size=256).to(device)  
+
+# Run like an experiment protocol
+structure = model("UUGGAC")  # Your smart folding machine!
+```
+- "All-in-one workstation": Bundles data + models + methods
+- "Learns while working": self.sequence records the features
+- "Plug-and-play": model = RNAFolder() → Instant predictor!
+
+======================================================================================================== 
+
+
+
+
+```python
+# We constructed a DataFrame containing dual RNA sequences and structural data.
+data = pd.DataFrame({
+    'sequence': ['GGGCUAUUAGCUCAGUUGGUUAGAGCGCACCCCUGAUAAGGGUGAGGUCGCUGAUUCGAAUUCAGCAUAGCCCA',
+                 'UACACAGUGGUCUAACCAGUUACGAAAUUGGUAGACGUGUAUCAGUCCACUAAUAGUGAUUGAUAUGUUAA'],
+    'structure': ['(((((((..((((........)))).((((.........)))).....(((((.......))))))))))))',
+                  '..((((...((((((.......))))))........((((...))))...))))....']
+})
+
+# Then perform a quick validation to verify the correct functionality of both the data converter.
+dataset = RNADataset(data['sequence'], data['structure'], max_length=200)
+
+train_data, test_data = train_test_split(dataset, test_size=0.2, random_state=42)
+train_data[0]
+```
+
+
+    (tensor([[0., 0., 1., 0.],
+             [0., 0., 1., 0.],
+             [0., 0., 1., 0.],
+             [0., 1., 0., 0.],
+             [0., 0., 0., 1.],
+             [1., 0., 0., 0.],
+             [0., 0., 0., 1.],
+             [0., 0., 0., 1.],
+             [1., 0., 0., 0.],
+             [0., 0., 1., 0.],
+             [0., 1., 0., 0.],
+             ......
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.]]),
+     tensor([[0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             ...,
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.]]),
+     74)
+
+
+
+
+```python
+test_data[0]
+```
+
+
+    (tensor([[0., 0., 0., 1.],
+             [1., 0., 0., 0.],
+             [0., 1., 0., 0.],
+             [1., 0., 0., 0.],
+             [0., 1., 0., 0.],
+             [1., 0., 0., 0.],
+             [0., 0., 1., 0.],
+             [0., 0., 0., 1.],
+             [0., 0., 1., 0.],
+             [0., 0., 1., 0.],
+             ......
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.],
+             [0., 0., 0., 0.]]),
+     tensor([[0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             ...,
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.]]),
+     71)
+
+
+
+
+```python
+# prepared actual datasets 
+data = pd.read_csv('./data/data.txt',sep='\t')
+dataset = RNADataset(data['sequence'], data['structure'], max_length=200)
+
+train_data, test_data = train_test_split(dataset, test_size=0.2, random_state=42)
+```
+
+
+
+========================================================================================================
+
+**【Data format】**
+* array (NumPy)
+  Multi-dimensional numerical arrays with homogeneous data types, commonly used for pre-processing in scientific computing.
+  
+* tensor (PyTorch/TensorFlow)
+  GPU-accelerated multi-dimensional arrays with automatic differentiation support, the fundamental data structure for deep learning.
+  
+* DataFrame (Pandas)
+  Tabular data structure with labeled rows/columns, ideal for structured biological data. 
+  
+* list: [], dict: {}, and tuple: ()
+    - List: Mutable ordered sequences, often used for raw data collection.
+    - Dict: Key-value pairs, suitable for metadata or parameter storage.
+    - Tuple: Immutable sequences, typically for fixed data elements.
+
+========================================================================================================  
+
+
+
+### 4.2.2 Build and train the CNN model
+
+
+```python
+## define and load model
+
+class RNA_CNN(nn.Module):
+    def __init__(self, max_length=200):
+        """
+        CNN model of RNA folding
+        """
+        super(RNA_CNN, self).__init__()
+        self.max_length = max_length
+        
+        # definition of two convolutional layers
+        self.conv1 = nn.Conv2d(1, 32, kernel_size=3, padding=1)
+        self.conv2 = nn.Conv2d(32, 64, kernel_size=3, padding=1)
+        
+        # parameters for pooling layers
+        # Due to two max-pooling operations, the last dimension of our matrix is halved, 
+        # resulting in a final matrix width and height that are one-quarter of the original dimensions. 
+        # We define the input size of the subsequent fully connected layers based on this new matrix geometry.
+        pooled_size = max_length // 4
+        self.fc1_input_size = 64 * 1 * pooled_size
+        
+        # definition of fully connected layers
+        self.fc1 = nn.Linear(self.fc1_input_size, 128)
+        self.fc2 = nn.Linear(128, max_length * max_length)
+        
+    def forward(self, x, lengths):
+        """
+        forward propagation
+        
+        parameters:
+            x: input sequence encoding (batch_size, max_length, 4)
+            lengths: actual sequences length (batch_size,)
+        """
+        batch_size = x.size(0)
+        
+        # The 'unsqueeze' operation adds a singleton dimension to the tensor, 
+        # while 'permute' rearranges the order of existing dimensions. 
+        # (batch_size, max_length, 4) -> (batch_size, 4, max_length) -> (batch_size, 1, 4, max_length)
+        x = x.permute(0, 2, 1).unsqueeze(1)  # the tensor shape is now (batch_size, 1, 4, max_length)
+        
+        # application of two convolutional layers and pooling layers
+        # each CNN convolutional layer is followed by an 'relu' activation function and a max-pooling layer.
+        x = F.relu(self.conv1(x))
+        x = F.max_pool2d(x, 2)
+        x = F.relu(self.conv2(x))
+        x = F.max_pool2d(x, 2)
+        
+        # flatten
+        # (batch_size, 64, pooled_size, pooled_size) -> (batch_size, fc1_input_size)
+        x = x.view(batch_size, -1)
+        
+        # application of fully connected layers
+        x = F.relu(self.fc1(x))
+        x = torch.sigmoid(self.fc2(x))
+        
+        # reformulate in matrix form 
+        # (batch_size, max_length*max_length) -> (batch_size, max_length, max_length)
+        output = x.view(batch_size, self.max_length, self.max_length)
+        
+        # Apply length masking - Set predictions for padded regions to zero.
+        mask = torch.zeros_like(output)
+        for i, l in enumerate(lengths):
+            mask[i, :l, :l] = 1
+        output = output * mask
+        
+        return output
+
+class RNA_folding_mine(nn.Module):
+    def __init__(self):
+        super(RNA_folding_mine, self).__init__()
+        ### your code here ###
+        
+    def forward(self, x):
+        ### your code here ###
+        return
+
+```
+
+
+
+======================================================================================================== 
+
+* CNN Workflow:
+Detect (Conv) → Simplify (Pool) → Repeat → Decide (Linear) → Judge (Activation)
+
+**【CNN and Conv2d module】**
+```
+conv = nn.Conv2d(in_channels=1, out_channels=6, kernel_size=3)
+```
+- Just like a little detective using a magnifying glass to search for features on the picture!
+- Each magnifying glass is specifically designed to detect a certain feature (such as base combinations, codons)
+- in_channels=1：input channels for our RNA sequence, 
+- out_channels=6：six different amplified RNA sequences that have been trained
+- kernel_size=3：The observation range of the magnifying glass is 3x3 pixels.
+
+**【pool】**
+- Max Pooling → Group Representative Selection: Each 2×3 six-member group selects its most vocal member as representative → Extracts the most prominent features. For RNA sequences: This is equivalent to selecting the most representative base from a local region observed under the 'magnifying glass' of convolution.
+
+- Average Pooling → Group Score Averaging: calculates the average score of each 2×3 group as its representative value → Integrates features across the entire group. For RNA processing: this mimics obtaining consensus information from a local nucleotide window.
+
+
+**【linear】**
+```
+fc = nn.Linear(256, 5) 
+```
+- Like an academic examiner: Evaluates your comprehensive learning performance; Takes GPA scores from 256 courses as input, outputs your final GPA classification level (A-E).
+
+**【sigmoid and relu】** 
+```
+torch.relu()   # "Negative? Zero! Positive? Go ahead!"
+
+torch.sigmoid() # "Squeeze any number into a 0-1 probability"
+
+```
+======================================================================================================== 
+
+
+
+
+```python
+# We use the DataLoader iterator to process our raw data in batches.
+# The DataLoader will take an iterator of raw data (train_data) and a specified batch size, 
+# along with an optional batch processing function. 
+# Based on these basic settings, the DataLoader will extract a batch of raw data each time, 
+# and convert it into tensor data that can be processed by PyTorch models
+train_loader = torch.utils.data.DataLoader(
+    train_data, batch_size=4, shuffle=True, collate_fn=collate_fn)
+test_loader = torch.utils.data.DataLoader(
+    test_data, batch_size=4, shuffle=False, collate_fn=collate_fn)
+
+```
+
+
+```python
+train_loader
+```
+
+
+    <torch.utils.data.dataloader.DataLoader at 0x7203ea860bb0>
+
+
+
+
+```python
+len(train_loader.dataset)
+```
+
+
+    35146
+
+
+
+
+```python
+
+def train_model(model, train_loader, val_loader, epochs=50, lr=0.001):
+    # Set the GPU you are using. If no GPU is available, the computation can also run on the CPU.
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    # Move the model to the target GPU. 
+    # PyTorch requires tensors and models to be on the same device, 
+    # so we usually transfer the model, data, and labels together.
+    model = model.to(device)
+    
+    # The optimizer is responsible for updating your model's parameters to minimize the loss function. 
+    # It employs various optimization strategies like gradient descent methods.
+    # Widely-used optimizers include Adam, SGD, and Adagrad
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    
+    # Define the loss function - this module calculates the discrepancy between your model's output and the ground truth labels. 
+    # Here, it specifically measures the difference between the predicted base pairing probability matrix with
+    # the reference Base pairing matrix we previously computed based on secondary structure.
+    # BCE (Binary Cross-Entropy) loss is a binary classification loss function. 
+    # Here, we perform length×length binary classifications for each RNA molecule.
+    criterion = nn.BCELoss()
+    
+    # Initialize the best loss recorder with the maximum possible value. 
+    # During training, whenever the computed loss of an iteration is lower than the current best value, 
+    # we preserve the model parameters from this iteration and update the recorded best loss value.
+    best_val_loss = float('inf')
+    
+    # We define the maximum number of training epochs. 
+    # In each epoch, the model performs predictions on the entire training set, computes the loss, and updates its parameters. 
+    # The training process terminates after completing all specified epochs.
+    for epoch in range(epochs):
+        model.train()
+        train_loss = 0.0
+        
+        for seqs, targets, lengths, masks in train_loader:
+            seqs, targets, masks = seqs.to(device), targets.to(device), masks.to(device)
+            
+            optimizer.zero_grad()
+            outputs = model(seqs, lengths)
+            
+            # Compute the loss only at valid positions, specifically those marked as 1 in the masks matrix.
+            loss = criterion(outputs * masks.float(), targets * masks.float())
+            
+            # Since BCE loss averages the loss across samples within a batch, 
+            # we multiply by the batch size to compute the total loss.
+            loss = loss * masks.size(0) 
+            
+            loss.backward()
+            optimizer.step()
+            
+            train_loss += loss.item()
+        
+        # The total loss is divided by the total number of samples to obtain the average loss.
+        train_loss /= len(train_loader.dataset) 
+        
+        # validation stage
+        model.eval()
+        val_loss = 0.0
+        with torch.no_grad():
+            for seqs, targets, lengths, masks in val_loader:
+                seqs, targets, masks = seqs.to(device), targets.to(device), masks.to(device)
+                
+                outputs = model(seqs, lengths)
+                loss = criterion(outputs * masks.float(), targets * masks.float())
+                val_loss += loss.item() * masks.size(0)
+                
+                # We observe that during the validation stage, 
+                # only loss calculation is performed without backpropagating the loss or 
+                # activating the optimizer to update model parameters.
+                # there is torch.no_grad function
+        
+        val_loss /= len(val_loader.dataset)
+        
+        # saved the best model
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            torch.save(model.state_dict(), 'best_cnn_model.pth')
+        
+        print(f'Epoch {epoch+1}/{epochs} - Train Loss: {train_loss:.4f} - Val Loss: {val_loss:.4f}')
+
+```
+
+
+```python
+model = RNA_CNN(max_length=200)
+model
+```
+
+
+    RNA_CNN(
+      (conv1): Conv2d(1, 32, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+      (conv2): Conv2d(32, 64, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
+      (fc1): Linear(in_features=3200, out_features=128, bias=True)
+      (fc2): Linear(in_features=128, out_features=40000, bias=True)
+    )
+
+
+
+
+```python
+# training your model
+train_model(model, train_loader, test_loader, epochs=10, lr=0.001)
+
+```
+
+    Epoch 1/30 - Train Loss: 0.0077 - Val Loss: 0.0062
+    Epoch 2/30 - Train Loss: 0.0057 - Val Loss: 0.0053
+    Epoch 3/30 - Train Loss: 0.0048 - Val Loss: 0.0050
+    Epoch 4/30 - Train Loss: 0.0044 - Val Loss: 0.0048
+    Epoch 5/30 - Train Loss: 0.0041 - Val Loss: 0.0048
+    Epoch 6/30 - Train Loss: 0.0039 - Val Loss: 0.0047
+    Epoch 7/30 - Train Loss: 0.0038 - Val Loss: 0.0048
+    Epoch 8/30 - Train Loss: 0.0037 - Val Loss: 0.0047
+    Epoch 9/30 - Train Loss: 0.0036 - Val Loss: 0.0048
+    Epoch 10/30 - Train Loss: 0.0035 - Val Loss: 0.0048
+    Epoch 11/30 - Train Loss: 0.0034 - Val Loss: 0.0048
+    Epoch 12/30 - Train Loss: 0.0034 - Val Loss: 0.0048
+    Epoch 13/30 - Train Loss: 0.0033 - Val Loss: 0.0050
+    Epoch 14/30 - Train Loss: 0.0033 - Val Loss: 0.0050
+    Epoch 15/30 - Train Loss: 0.0033 - Val Loss: 0.0050
+    Epoch 16/30 - Train Loss: 0.0033 - Val Loss: 0.0052
+    Epoch 17/30 - Train Loss: 0.0033 - Val Loss: 0.0051
+    Epoch 18/30 - Train Loss: 0.0033 - Val Loss: 0.0053
+    Epoch 19/30 - Train Loss: 0.0033 - Val Loss: 0.0060
+    Epoch 20/30 - Train Loss: 0.0033 - Val Loss: 0.0055
+    Epoch 21/30 - Train Loss: 0.0034 - Val Loss: 0.0053
+    Epoch 22/30 - Train Loss: 0.0034 - Val Loss: 0.0054
+    Epoch 23/30 - Train Loss: 0.0033 - Val Loss: 0.0055
+    Epoch 24/30 - Train Loss: 0.0034 - Val Loss: 0.0058
+    Epoch 25/30 - Train Loss: 0.0034 - Val Loss: 0.0054
+    Epoch 26/30 - Train Loss: 0.0035 - Val Loss: 0.0058
+    Epoch 27/30 - Train Loss: 0.0036 - Val Loss: 0.0058
+    Epoch 28/30 - Train Loss: 0.0036 - Val Loss: 0.0057
+    Epoch 29/30 - Train Loss: 0.0037 - Val Loss: 0.0063
+    Epoch 30/30 - Train Loss: 0.0039 - Val Loss: 0.0057
+
+
+
+```python
+# function of model evaluation
+def evaluate_model(model, test_loader):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    model.eval()
+    
+    # The default setting is 'mean'. 
+    # Here we use 'sum' instead of 'mean' because we need to manually handle the masking during the testing stage.
+    # Alternatively, you may continue using 'mean' as before, 
+    # but remember to multiply each batch's loss by its corresponding batch size afterward.
+    criterion = nn.BCELoss(reduction='sum')
+    total_loss = 0.0
+    total_pairs = 0
+    correct_pairs = 0
+    
+    with torch.no_grad():
+        for seqs, targets, lengths, masks in test_loader:
+            seqs, targets, masks = seqs.to(device), targets.to(device), masks.to(device)
+            
+            outputs = model(seqs, lengths)
+            
+            # caculate loss
+            loss = criterion(outputs * masks.float(), targets * masks.float())
+            total_loss += loss.item()
+            total_pairs += masks.sum().item()
+            
+            # caculate accuracy (cutoff=0.5)
+            preds = (outputs > 0.5).float()
+            correct_pairs += ((preds == targets) * masks).sum().item()
+    
+    avg_loss = total_loss / total_pairs if total_pairs > 0 else 0
+    accuracy = correct_pairs / total_pairs if total_pairs > 0 else 0
+    
+    print(f'Test Loss: {avg_loss:.4f} - Test Accuracy: {accuracy:.4f}')
+    return avg_loss, accuracy
+
+# evaluate your model performance on test dataset
+evaluate_model(model, test_loader)
+```
+
+    Test Loss: 0.0155 - Test Accuracy: 0.9974
+    
+    (0.015493825218580101, 0.9974037290435764)
+
+
+
+### 4.2.3 visualization of folding results
+
+
+```python
+# function for prediction of new RNAs
+def predict_structure(model, sequence, max_length=200):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.eval()
+    
+    # encode sequence
+    seq_onehot = seq_to_onehot(sequence, max_length)
+    seq_tensor = torch.FloatTensor(seq_onehot).unsqueeze(0).to(device)  # (1, max_length, 4)
+    length = torch.tensor([min(len(sequence), max_length)]).to(device)
+    
+    with torch.no_grad():
+        prob_mat = model(seq_tensor, length)
+        prob_mat = prob_mat.cpu().numpy()[0]
+    
+    # Convert the probability matrix to the dot-bracket notation
+    structure = ['.'] * min(len(sequence), max_length)
+    stack = []
+    
+    for i in range(min(len(sequence), max_length)):
+        for j in range(i+1, min(len(sequence), max_length)):
+            if prob_mat[i,j] > 0.5:  # cutoff = 0.5
+                structure[i] = '('
+                structure[j] = ')'
+    
+    return ''.join(structure), prob_mat
+
+# demo of prediction
+test_seq = "GGGCUAUUAGCUCAGUUGGUUAGAGCGCACCCCUGAUAAGGGUGAGGUCGCUGAUUCGAAUUCAGCAUAGCCCA"
+pred_struct, pred_prob_mat = predict_structure(model, test_seq)
+print(f"Sequence: {test_seq}")
+print(f"Predicted Structure: {pred_struct}")
+```
+
+    Sequence: GGGCUAUUAGCUCAGUUGGUUAGAGCGCACCCCUGAUAAGGGUGAGGUCGCUGAUUCGAAUUCAGCAUAGCCCA
+    Predicted Structure: .((((((..((((.........)))).(((((.......))))).....(((((.......)))))))))))..
+
+
+
+```python
+## Visualized Base pairing probability matrix, and compared it with secondary structure predicted.
+plt.rcParams['axes.unicode_minus']=False
+plt.rcParams['pdf.fonttype'] = 42
+plt.style.use('default')
+plt.figure(figsize=(10,8))
+plt.imshow(pred_prob_mat[:75,:75], interpolation='nearest', cmap='RdPu')
+plt.colorbar(label='Pairing probability')
+plt.title('Base Pairing Probability Matrix')
+plt.xlabel('Nucleotide position')
+plt.ylabel('Nucleotide position')
+plt.show()
+```
+
+
+​    
+![png](AI_for_folding_files/AI_for_folding_32_0.png)
+​    
+
+
+### 4.2.4 Comparing the advantages and disadvantages of traditional algorithm and AI algorithm
+
+
+```python
+from RNA import fold_compound
+from RNA import fold
+```
+
+
+```python
+(structure, mfe) = fold(test_seq)
+print(f"Sequence: {test_seq}")
+print(f"Structure: {structure}")
+print(f"Minimum Free Energy: {mfe} kcal/mol")
+```
+
+    Sequence: GGGCUAUUAGCUCAGUUGGUUAGAGCGCACCCCUGAUAAGGGUGAGGUCGCUGAUUCGAAUUCAGCAUAGCCCA
+    Structure: (((((((..(((.((((.(....(((((.(((((....)))).)..).))))....).)))).)))))))))).
+    Minimum Free Energy: -29.899999618530273 kcal/mol
+
+
+
+```python
+fc = fold_compound(test_seq)
+(ss, mfe) = fc.mfe()
+print(f"MFE structure: {ss} ({mfe} kcal/mol)")
+
+fc.pf()
+pp = fc.bpp()
+
+n = len(test_seq)
+full_matrix = np.zeros((n+1, n+1))
+for i in range(n):
+    for j in range(i+1, n):
+        full_matrix[i][j] = pp[i][j]
+        full_matrix[j][i] = pp[i][j]
+
+print("Base pairing probability matrix:")
+print(full_matrix)  # This is an N×N matrix, where N represents the length of the sequence.
+```
+
+    MFE structure: (((((((..(((.((((.(....(((((.(((((....)))).)..).))))....).)))).)))))))))). (-29.899999618530273 kcal/mol)
+    Base pairing probability matrix:
+    [[0.00000000e+00 0.00000000e+00 0.00000000e+00 ... 0.00000000e+00
+      0.00000000e+00 0.00000000e+00]
+     [0.00000000e+00 0.00000000e+00 0.00000000e+00 ... 4.65698972e-06
+      9.98329240e-01 0.00000000e+00]
+     [0.00000000e+00 0.00000000e+00 0.00000000e+00 ... 9.99835036e-01
+      1.22342919e-05 0.00000000e+00]
+     ...
+     [0.00000000e+00 4.65698972e-06 9.99835036e-01 ... 0.00000000e+00
+      0.00000000e+00 0.00000000e+00]
+     [0.00000000e+00 9.98329240e-01 1.22342919e-05 ... 0.00000000e+00
+      0.00000000e+00 0.00000000e+00]
+     [0.00000000e+00 0.00000000e+00 0.00000000e+00 ... 0.00000000e+00
+      0.00000000e+00 0.00000000e+00]]
+
+
+
+```python
+## Visualized Base pairing probability matrix, and compared it with the similar matrix AI predicted above.
+plt.rcParams['axes.unicode_minus']=False
+plt.rcParams['pdf.fonttype'] = 42
+plt.style.use('default')
+plt.figure(figsize=(10,8))
+plt.imshow(full_matrix, interpolation='nearest', cmap='RdPu')
+plt.colorbar(label='Pairing probability')
+plt.title('Base Pairing Probability Matrix')
+plt.xlabel('Nucleotide position')
+plt.ylabel('Nucleotide position')
+plt.show()
+```
+
+
+![png](AI_for_folding_files/AI_for_folding_37_0.png)
+​    
+
+
+### 4.2.5 Using LLMs to predict RNA secondary structure
+
+
+```python
+# Enhanced one-hot encoding with positional information
+def seq_to_transformer_input(seq, max_length=200):
+    mapping = {'A':0, 'C':1, 'G':2, 'U':3, 'N':4, 
+               'M':5, 'Y':6, 'W':7, 'K':8, 'R':9, 
+               'S':10, 'V':11, 'D':12, 'B':13, 'H':14}
+    
+    # Create token IDs
+    tokens = np.zeros(max_length, dtype=int)
+    for i, nt in enumerate(seq[:max_length]):
+        tokens[i] = mapping.get(nt, 4)  # default to 'N' for unknown
+    
+    # Create attention mask (1 for real tokens, 0 for padding)
+    attention_mask = np.zeros(max_length)
+    attention_mask[:len(seq[:max_length])] = 1
+    
+    return tokens, attention_mask
+
+# Structure encoding remains the same
+```
+
+
+```python
+seq_to_transformer_input('CAUUAUUCGAU')
+```
+
+
+    (array([1, 0, 3, 3, 0, 3, 3, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0]),
+     array([1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]))
+
+
+
+
+```python
+
+class RNADatasetTransform(torch.utils.data.Dataset):
+    def __init__(self, sequences, structures, max_length=200):
+        self.sequences = sequences
+        self.structures = structures
+        self.max_length = max_length
+        
+    def __len__(self):
+        return len(self.sequences)
+    
+    def __getitem__(self, idx):
+        seq = self.sequences[idx]
+        struct = self.structures[idx]
+        
+        # Transformer inputs
+        tokens, attention_mask = seq_to_transformer_input(seq, self.max_length)
+        pair_mat = structure_to_matrix(seq, struct, self.max_length)
+        
+        return {
+            'input_ids': torch.LongTensor(tokens),
+            'attention_mask': torch.FloatTensor(attention_mask),
+            'labels': torch.FloatTensor(pair_mat),
+            'length': min(len(seq), self.max_length)
+        }
+
+def collate_fn_transform(batch):
+    input_ids = torch.stack([item['input_ids'] for item in batch])
+    attention_mask = torch.stack([item['attention_mask'] for item in batch])
+    labels = torch.stack([item['labels'] for item in batch])
+    lengths = torch.tensor([item['length'] for item in batch])
+    
+    # Create masks for valid positions
+    batch_size, max_len = labels.shape[0], labels.shape[1]
+    masks = torch.zeros((batch_size, max_len, max_len), dtype=torch.bool)
+    for i, l in enumerate(lengths):
+        masks[i, :l, :l] = 1
+    
+    return {
+        'input_ids': input_ids,
+        'attention_mask': attention_mask,
+        'labels': labels,
+        'masks': masks
+    }
+```
+
+
+```python
+# We constructed a DataFrame containing dual RNA sequences and structural data.
+data = pd.DataFrame({
+    'sequence': ['GGGCUAUUAGCUCAGUUGGUUAGAGCGCACCCCUGAUAAGGGUGAGGUCGCUGAUUCGAAUUCAGCAUAGCCCA',
+                 'UACACAGUGGUCUAACCAGUUACGAAAUUGGUAGACGUGUAUCAGUCCACUAAUAGUGAUUGAUAUGUUAA'],
+    'structure': ['(((((((..((((........)))).((((.........)))).....(((((.......))))))))))))',
+                  '..((((...((((((.......))))))........((((...))))...))))....']
+})
+
+# Then perform a quick validation to verify the correct functionality of both the data converter.
+dataset = RNADatasetTransform(data['sequence'], data['structure'], max_length=200)
+
+train_data, test_data = train_test_split(dataset, test_size=0.2, random_state=42)
+train_data[0]
+```
+
+
+    {'input_ids': tensor([2, 2, 2, 1, 3, 0, 3, 3, 0, 2, 1, 3, 1, 0, 2, 3, 3, 2, 2, 3, 3, 0, 2, 0,
+             2, 1, 2, 1, 0, 1, 1, 1, 1, 3, 2, 0, 3, 0, 0, 2, 2, 2, 3, 2, 0, 2, 2, 3,
+             1, 2, 1, 3, 2, 0, 3, 3, 1, 2, 0, 0, 3, 3, 1, 0, 2, 1, 0, 3, 0, 2, 1, 1,
+             1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+             0, 0, 0, 0, 0, 0, 0, 0]),
+     'attention_mask': tensor([1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.,
+             1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.,
+             1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.,
+             1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.,
+             1., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+             0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+             0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+             0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+             0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+             0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+             0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+             0., 0.]),
+     'labels': tensor([[0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             ...,
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.],
+             [0., 0., 0.,  ..., 0., 0., 0.]]),
+     'length': 74}
+
+
+
+
+```python
+# 1. Load data
+data = pd.read_csv('./data/data.txt', sep='\t')
+dataset = RNADatasetTransform(data['sequence'], data['structure'])
+
+# 2. Split data
+train_data, test_data = train_test_split(dataset, test_size=0.2, random_state=42)
+train_loader = torch.utils.data.DataLoader(train_data, batch_size=4, shuffle=True, collate_fn=collate_fn_transform)
+test_loader = torch.utils.data.DataLoader(test_data, batch_size=4, shuffle=False, collate_fn=collate_fn_transform)
+
+```
+
+
+```python
+from transformers import BertModel, BertConfig
+
+class RNABertModel(nn.Module):
+    def __init__(self, vocab_size=15, hidden_size=128, num_hidden_layers=6, 
+                 num_attention_heads=8, max_position_embeddings=200):
+        super(RNABertModel, self).__init__()
+        
+        # Custom configuration for RNA sequences
+        config = BertConfig(
+            vocab_size=vocab_size,
+            hidden_size=hidden_size,
+            num_hidden_layers=num_hidden_layers,
+            num_attention_heads=num_attention_heads,
+            max_position_embeddings=max_position_embeddings,
+            pad_token_id=4  # 'N' as padding token
+        )
+        
+        self.bert = BertModel(config)
+        self.dropout = nn.Dropout(0.1)
+        
+        # Masked language model head
+        self.mlm_head = nn.Linear(hidden_size, vocab_size)
+        
+    def forward(self, input_ids, attention_mask=None):
+        outputs = self.bert(
+            input_ids=input_ids,
+            attention_mask=attention_mask
+        )
+        
+        sequence_output = outputs.last_hidden_state
+        sequence_output = self.dropout(sequence_output)
+        
+        # MLM prediction scores
+        prediction_scores = self.mlm_head(sequence_output)
+        
+        return prediction_scores, sequence_output
+```
+
+
+```python
+class StructurePredictor(nn.Module):
+    def __init__(self, hidden_size=128, max_length=200):
+        super(StructurePredictor, self).__init__()
+        self.max_length = max_length
+        
+        # Pairwise interaction module
+        self.pairwise = nn.Linear(hidden_size * 2, 1)
+        
+        # Additional layers for structure prediction
+        self.fc1 = nn.Linear(hidden_size * max_length, 512)
+        self.fc2 = nn.Linear(512, max_length * max_length)
+        
+        self.drop1 = nn.Dropout(0.5)
+        self.drop2 = nn.Dropout(0.3)
+        
+    def forward(self, sequence_output, lengths):
+        batch_size = sequence_output.size(0)
+        
+        # Method 1: Pairwise interaction
+        # Expand sequence_output for pairwise combinations
+        seq_len = sequence_output.size(1)
+        left = sequence_output.unsqueeze(2).expand(-1, -1, seq_len, -1)
+        right = sequence_output.unsqueeze(1).expand(-1, seq_len, -1, -1)
+        
+        # Concatenate pairwise features
+        pairwise_features = torch.cat([left, right], dim=-1)
+        pairwise_output = torch.sigmoid(self.pairwise(pairwise_features)).squeeze(-1)
+        
+        # Method 2: Global prediction
+        flattened = sequence_output.view(batch_size, -1)
+        global_output = torch.sigmoid(self.fc2(self.drop2(F.relu(self.fc1(flattened)))))
+        global_output = global_output.view(batch_size, self.max_length, self.max_length)
+        
+        # Combine both methods
+        combined_output = (pairwise_output + global_output) / 2
+        
+        # Apply length masking
+        mask = torch.zeros_like(combined_output)
+        for i, l in enumerate(lengths):
+            mask[i, :l.int(), :l.int()] = 1
+        combined_output = combined_output * mask
+        
+        return combined_output
+```
+
+
+```python
+class RNAFoldingTransformer(nn.Module):
+    def __init__(self, vocab_size=15, hidden_size=128, num_hidden_layers=6, 
+                 num_attention_heads=8, max_length=200):
+        super(RNAFoldingTransformer, self).__init__()
+        
+        # Pretrained language model
+        self.language_model = RNABertModel(
+            vocab_size=vocab_size,
+            hidden_size=hidden_size,
+            num_hidden_layers=num_hidden_layers,
+            num_attention_heads=num_attention_heads,
+            max_position_embeddings=max_length
+        )
+        
+        # Structure predictor
+        self.structure_predictor = StructurePredictor(
+            hidden_size=hidden_size,
+            max_length=max_length
+        )
+        
+    def forward(self, input_ids, attention_mask=None, lengths=None):
+        # Language model forward pass
+        mlm_scores, sequence_output = self.language_model(input_ids, attention_mask)
+        
+        # Structure prediction
+        if lengths is None:
+            lengths = (attention_mask.sum(dim=1) if attention_mask is not None 
+                      else torch.tensor([input_ids.size(1)] * input_ids.size(0)))
+        
+        structure_output = self.structure_predictor(sequence_output, lengths)
+        
+        return mlm_scores, structure_output
+```
+
+
+```python
+def pretrain_language_model(model, train_loader, epochs=10, lr=1e-4):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+    criterion = nn.CrossEntropyLoss(ignore_index=4)  # Ignore padding tokens
+    
+    for epoch in range(epochs):
+        model.train()
+        total_loss = 0
+        
+        for batch in train_loader:
+            input_ids = batch['input_ids']
+            attention_mask = batch['attention_mask']
+            
+            # Create masked inputs and labels
+            masked_inputs, mlm_labels = mask_sequence(input_ids)
+            
+            optimizer.zero_grad()
+            mlm_scores, _ = model(masked_inputs.to(device), attention_mask.to(device))
+            
+            # Calculate MLM loss
+            loss = criterion(
+                mlm_scores.view(-1, 15),
+                mlm_labels.view(-1).to(device)
+            )
+            
+            loss.backward()
+            optimizer.step()
+            
+            total_loss += loss.item()
+        
+        avg_loss = total_loss / len(train_loader)
+        print(f'Epoch {epoch+1}/{epochs} - Loss: {avg_loss:.4f}')
+
+def mask_sequence(input_ids, mask_prob=0.15):
+    """
+    Create masked inputs for language model pretraining
+    """
+    labels = input_ids.clone()
+    probability_matrix = torch.full(labels.shape, mask_prob)
+    
+    # Don't mask padding tokens
+    padding_mask = (labels == 4)
+    probability_matrix.masked_fill_(padding_mask, value=0.0)
+    
+    masked_indices = torch.bernoulli(probability_matrix).bool()
+    labels[~masked_indices] = 4  # Only compute loss on masked tokens
+    
+    # 80% of the time, replace masked input tokens with [MASK]
+    indices_replaced = torch.bernoulli(torch.full(labels.shape, 0.8)).bool() & masked_indices
+    input_ids[indices_replaced] = 4  # Using 'N' as [MASK] token
+    
+    # 10% of the time, replace masked input tokens with random token
+    indices_random = torch.bernoulli(torch.full(labels.shape, 0.5)).bool() & masked_indices & ~indices_replaced
+    random_tokens = torch.randint(0, 15, labels.shape, device=input_ids.device)
+    input_ids[indices_random] = random_tokens[indices_random]
+    
+    # The remaining 10% keep the original token
+    return input_ids, labels
+```
+
+
+```python
+# 3. Initialize model
+model = RNAFoldingTransformer()
+model
+```
+
+
+    RNAFoldingTransformer(
+      (language_model): RNABertModel(
+        (bert): BertModel(
+          (embeddings): BertEmbeddings(
+            (word_embeddings): Embedding(15, 128, padding_idx=4)
+            (position_embeddings): Embedding(200, 128)
+            (token_type_embeddings): Embedding(2, 128)
+            (LayerNorm): LayerNorm((128,), eps=1e-12, elementwise_affine=True)
+            (dropout): Dropout(p=0.1, inplace=False)
+          )
+          (encoder): BertEncoder(
+            (layer): ModuleList(
+              (0-5): 6 x BertLayer(
+                (attention): BertAttention(
+                  (self): BertSelfAttention(
+                    (query): Linear(in_features=128, out_features=128, bias=True)
+                    (key): Linear(in_features=128, out_features=128, bias=True)
+                    (value): Linear(in_features=128, out_features=128, bias=True)
+                    (dropout): Dropout(p=0.1, inplace=False)
+                  )
+                  (output): BertSelfOutput(
+                    (dense): Linear(in_features=128, out_features=128, bias=True)
+                    (LayerNorm): LayerNorm((128,), eps=1e-12, elementwise_affine=True)
+                    (dropout): Dropout(p=0.1, inplace=False)
+                  )
+                )
+                (intermediate): BertIntermediate(
+                  (dense): Linear(in_features=128, out_features=3072, bias=True)
+                  (intermediate_act_fn): GELUActivation()
+                )
+                (output): BertOutput(
+                  (dense): Linear(in_features=3072, out_features=128, bias=True)
+                  (LayerNorm): LayerNorm((128,), eps=1e-12, elementwise_affine=True)
+                  (dropout): Dropout(p=0.1, inplace=False)
+                )
+              )
+            )
+          )
+          (pooler): BertPooler(
+            (dense): Linear(in_features=128, out_features=128, bias=True)
+            (activation): Tanh()
+          )
+        )
+        (dropout): Dropout(p=0.1, inplace=False)
+        (mlm_head): Linear(in_features=128, out_features=15, bias=True)
+      )
+      (structure_predictor): StructurePredictor(
+        (pairwise): Linear(in_features=256, out_features=1, bias=True)
+        (fc1): Linear(in_features=25600, out_features=512, bias=True)
+        (fc2): Linear(in_features=512, out_features=40000, bias=True)
+      )
+    )
+
+
+
+
+```python
+# 4. Pretrain language model (optional if using pretrained weights)
+print("Pretraining language model...")
+pretrain_language_model(model, train_loader, epochs=10)
+```
+
+    Pretraining language model...
+    Epoch 1/10 - Loss: 0.7512
+    Epoch 2/10 - Loss: 0.7281
+    Epoch 3/10 - Loss: 0.7247
+    Epoch 4/10 - Loss: 0.7209
+    Epoch 5/10 - Loss: 0.7215
+    Epoch 6/10 - Loss: 0.7214
+    Epoch 7/10 - Loss: 0.7195
+    Epoch 8/10 - Loss: 0.7208
+    Epoch 9/10 - Loss: 0.7203
+    Epoch 10/10 - Loss: 0.7197
+
+
+
+```python
+def train_model(model, train_loader, val_loader, epochs=20, lr=1e-4):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+    criterion = nn.BCELoss()
+    
+    best_val_loss = float('inf')
+    
+    for epoch in range(epochs):
+        model.train()
+        train_loss = 0.0
+        
+        for batch in train_loader:
+            input_ids = batch['input_ids'].to(device)
+            attention_mask = batch['attention_mask'].to(device)
+            labels = batch['labels'].to(device)
+            masks = batch['masks'].to(device)
+            
+            optimizer.zero_grad()
+            _, outputs = model(input_ids, attention_mask)
+            
+            loss = criterion(outputs * masks.float(), labels * masks.float())
+            loss = loss * masks.size(0)  # Adjust for mean reduction
+            
+            loss.backward()
+            optimizer.step()
+            
+            train_loss += loss.item()
+        
+        train_loss /= len(train_loader.dataset)
+        
+        # Validation
+        model.eval()
+        val_loss = 0.0
+        with torch.no_grad():
+            for batch in val_loader:
+                input_ids = batch['input_ids'].to(device)
+                attention_mask = batch['attention_mask'].to(device)
+                labels = batch['labels'].to(device)
+                masks = batch['masks'].to(device)
+                
+                _, outputs = model(input_ids, attention_mask)
+                loss = criterion(outputs * masks.float(), labels * masks.float())
+                val_loss += loss.item() * masks.size(0)
+        
+        val_loss /= len(val_loader.dataset)
+        
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            torch.save(model.state_dict(), 'best_transformer_model.pth')
+        
+        print(f'Epoch {epoch+1}/{epochs} - Train Loss: {train_loss:.4f} - Val Loss: {val_loss:.4f}')
+```
+
+
+```python
+# 5. Fine-tune for structure prediction
+print("Fine-tuning for structure prediction...")
+train_model(model, train_loader, test_loader, epochs=20)
+```
+
+    Fine-tuning for structure prediction...
+    Epoch 1/20 - Train Loss: 0.0078 - Val Loss: 0.0061
+    Epoch 2/20 - Train Loss: 0.0055 - Val Loss: 0.0051
+    Epoch 3/20 - Train Loss: 0.0046 - Val Loss: 0.0048
+    Epoch 4/20 - Train Loss: 0.0041 - Val Loss: 0.0047
+    Epoch 5/20 - Train Loss: 0.0038 - Val Loss: 0.0046
+    Epoch 6/20 - Train Loss: 0.0035 - Val Loss: 0.0048
+    Epoch 7/20 - Train Loss: 0.0034 - Val Loss: 0.0046
+    Epoch 8/20 - Train Loss: 0.0033 - Val Loss: 0.0046
+    Epoch 9/20 - Train Loss: 0.0032 - Val Loss: 0.0046
+    Epoch 10/20 - Train Loss: 0.0031 - Val Loss: 0.0047
+    Epoch 11/20 - Train Loss: 0.0030 - Val Loss: 0.0046
+    Epoch 12/20 - Train Loss: 0.0029 - Val Loss: 0.0049
+    Epoch 13/20 - Train Loss: 0.0029 - Val Loss: 0.0050
+    Epoch 14/20 - Train Loss: 0.0028 - Val Loss: 0.0046
+    Epoch 15/20 - Train Loss: 0.0028 - Val Loss: 0.0047
+    Epoch 16/20 - Train Loss: 0.0027 - Val Loss: 0.0051
+    Epoch 17/20 - Train Loss: 0.0027 - Val Loss: 0.0051
+    Epoch 18/20 - Train Loss: 0.0027 - Val Loss: 0.0052
+    Epoch 19/20 - Train Loss: 0.0027 - Val Loss: 0.0056
+    Epoch 20/20 - Train Loss: 0.0026 - Val Loss: 0.0049
+
+
+
+```python
+def evaluate_model(model, test_loader):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    model.eval()
+    
+    criterion = nn.BCELoss(reduction='sum')
+    total_loss = 0.0
+    total_pairs = 0
+    correct_pairs = 0
+    
+    with torch.no_grad():
+        for batch in test_loader:
+            input_ids = batch['input_ids'].to(device)
+            attention_mask = batch['attention_mask'].to(device)
+            labels = batch['labels'].to(device)
+            masks = batch['masks'].to(device)
+            
+            _, outputs = model(input_ids, attention_mask)
+            
+            loss = criterion(outputs * masks.float(), labels * masks.float())
+            total_loss += loss.item()
+            total_pairs += masks.sum().item()
+            
+            preds = (outputs > 0.5).float()
+            correct_pairs += ((preds == labels) * masks).sum().item()
+    
+    avg_loss = total_loss / total_pairs if total_pairs > 0 else 0
+    accuracy = correct_pairs / total_pairs if total_pairs > 0 else 0
+    
+    print(f'Test Loss: {avg_loss:.4f} - Test Accuracy: {accuracy:.4f}')
+    return avg_loss, accuracy
+
+```
+
+
+```python
+# 6. Evaluate
+print("Evaluating model...")
+evaluate_model(model, test_loader)
+```
+
+    Evaluating model...
+    Test Loss: 0.0132 - Test Accuracy: 0.9969
+    
+    (0.013249701439978437, 0.9969108532522957)
+
+
+
+
+```python
+def predict_structure(model, sequence, max_length=200):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.eval()
+    
+    # Encode sequence
+    tokens, attention_mask = seq_to_transformer_input(sequence, max_length)
+    input_ids = torch.LongTensor(tokens).unsqueeze(0).to(device)
+    attention_mask = torch.FloatTensor(attention_mask).unsqueeze(0).to(device)
+    
+    with torch.no_grad():
+        _, prob_mat = model(input_ids, attention_mask)
+        prob_mat = prob_mat.cpu().numpy()[0]
+    
+    # Convert to dot-bracket notation
+    structure = ['.'] * min(len(sequence), max_length)
+    stack = []
+    
+    for i in range(min(len(sequence), max_length)):
+        for j in range(i+1, min(len(sequence), max_length)):
+            if prob_mat[i,j] > 0.5:  # cutoff = 0.5
+                structure[i] = '('
+                structure[j] = ')'
+    
+    return ''.join(structure), prob_mat
+```
+
+
+```python
+# 7. Make predictions
+test_seq = "GGGCUAUUAGCUCAGUUGGUUAGAGCGCACCCCUGAUAAGGGUGAGGUCGCUGAUUCGAAUUCAGCAUAGCCCA"
+pred_struct, pred_prob_mat = predict_structure(model, test_seq)
+print(f"Sequence: {test_seq}")
+print(f"Predicted Structure: {pred_struct}")
+```
+
+    Sequence: GGGCUAUUAGCUCAGUUGGUUAGAGCGCACCCCUGAUAAGGGUGAGGUCGCUGAUUCGAAUUCAGCAUAGCCCA
+    Predicted Structure: .(((.................................................................)))..
+
+
+
+```python
+# 8. Visualize
+plt.rcParams['axes.unicode_minus']=False
+plt.rcParams['pdf.fonttype'] = 42
+plt.style.use('default')
+plt.figure(figsize=(10,8))
+plt.imshow(pred_prob_mat[:75,:75], interpolation='nearest', cmap='RdPu')
+plt.colorbar(label='Pairing probability')
+plt.title('Base Pairing Probability Matrix')
+plt.xlabel('Nucleotide position')
+plt.ylabel('Nucleotide position')
+plt.show()
+```
+
+
+​    
+![png](AI_for_folding_files/AI_for_folding_56_0.png)
+​    
+
+
+========================================================================================================  
+
+**【discussion】**
+
+* Why can deep learning be employed to predict RNA secondary structure folding? What underlying information does the algorithm learn?
+* What are the comparative advantages and limitations between conventional thermodynamics-based approaches and deep learning methods for RNA secondary structure prediction?
+* conduct a literature survey to comparatively analyze the suitability of different neural network architectures for RNA secondary structure folding prediction. Subsequently, implement and validat your theoretical framework through the 'RNA_folding_mine' class function in codebase.
+
+========================================================================================================  
+
+========================================================================================================  
+
+**【online source】**
+* viennarna online web: http://rna.tbi.univie.ac.at/
+* pytorch tutorial: https://d2l.ai/index.html
+* E2Efold, RNA-FM: https://github.com/ml4bio/RNA-FM, https://github.com/ml4bio/RhoFold
+
+========================================================================================================  
+
